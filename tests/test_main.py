@@ -1,0 +1,192 @@
+from datetime import datetime
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, patch
+
+import pytest
+
+from broadcast_checker.monitor import (
+    CHECK_INTERVAL,
+    RETRY_INTERVAL,
+    Config,
+    logger,
+    monitor_loop,
+    parse_stop_time,
+    setup_logging,
+)
+
+
+def make_status(active: bool, reconnecting: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(output_active=active, output_reconnecting=reconnecting)
+
+
+def make_config() -> Config:
+    return Config(
+        obs_host="localhost",
+        obs_port=4455,
+        obs_password="secret",
+        tg_bot_token="token",
+        tg_chat_id="12345",
+    )
+
+
+def test_parse_stop_time_empty() -> None:
+    assert parse_stop_time("") is None
+    assert parse_stop_time("   ") is None
+
+
+def test_parse_stop_time_invalid() -> None:
+    with pytest.raises(ValueError):
+        parse_stop_time("25:00")
+    with pytest.raises(ValueError):
+        parse_stop_time("abc")
+
+
+def test_parse_stop_time_same_day_and_overnight() -> None:
+    now = datetime(2026, 12, 14, 22, 0, 0)
+    assert parse_stop_time("23:30", now=now) == datetime(2026, 12, 14, 23, 30, 0)
+    assert parse_stop_time("01:15", now=now) == datetime(2026, 12, 15, 1, 15, 0)
+
+
+@patch("broadcast_checker.monitor.send_telegram")
+@patch("broadcast_checker.monitor.alarm")
+def test_drop_retries_every_3s_and_notifies_once(
+    mock_alarm: MagicMock,
+    mock_tg: MagicMock,
+) -> None:
+    client = MagicMock()
+    client.get_stream_status.side_effect = [
+        make_status(True),   # initial active
+        make_status(False),  # drop 1
+        make_status(False),  # drop 2
+        make_status(True),   # recovered
+        make_status(True),   # scheduled stop triggers
+    ]
+
+    stop_dt = datetime(2026, 12, 14, 23, 0, 0)
+    times = iter(
+        [
+            datetime(2026, 12, 14, 22, 50, 0),  # check 1
+            datetime(2026, 12, 14, 22, 51, 0),  # check 2 (drop 1)
+            datetime(2026, 12, 14, 22, 51, 3),  # before start_stream 1
+            datetime(2026, 12, 14, 22, 51, 3),  # check 3 (drop 2)
+            datetime(2026, 12, 14, 22, 51, 6),  # before start_stream 2
+            datetime(2026, 12, 14, 22, 51, 6),  # check 4 (recovered)
+            datetime(2026, 12, 14, 23, 0, 0),   # check 5 (stop time)
+        ]
+    )
+    sleeps: list[float] = []
+
+    monitor_loop(
+        client=client,
+        stop_dt=stop_dt,
+        config=make_config(),
+        sleep_fn=sleeps.append,
+        now_fn=lambda: next(times),
+    )
+
+    assert client.start_stream.call_count == 2
+    assert client.stop_stream.call_count == 1
+    assert mock_alarm.call_count == 2
+    assert sleeps == [CHECK_INTERVAL, RETRY_INTERVAL, RETRY_INTERVAL, CHECK_INTERVAL]
+
+    tg_messages = [call.args[0] for call in mock_tg.call_args_list]
+    assert len(tg_messages) == 3
+    assert "ОТВАЛИЛАСЬ" in tg_messages[0]
+    assert "восстановлена" in tg_messages[1]
+    assert "23:00" in tg_messages[2]
+
+
+@patch("broadcast_checker.monitor.send_telegram")
+@patch("broadcast_checker.monitor.alarm")
+def test_reconnecting_alerts_once_and_does_not_restart(
+    mock_alarm: MagicMock,
+    mock_tg: MagicMock,
+) -> None:
+    client = MagicMock()
+    client.get_stream_status.side_effect = [
+        make_status(True, False),
+        make_status(True, True),
+        make_status(True, True),
+        make_status(True, False),
+        make_status(True, False),
+    ]
+
+    stop_dt = datetime(2026, 12, 14, 23, 0, 0)
+    times = iter(
+        [
+            datetime(2026, 12, 14, 22, 50, 0),
+            datetime(2026, 12, 14, 22, 51, 0),
+            datetime(2026, 12, 14, 22, 51, 5),
+            datetime(2026, 12, 14, 22, 51, 10),
+            datetime(2026, 12, 14, 23, 0, 0),
+        ]
+    )
+
+    monitor_loop(
+        client=client,
+        stop_dt=stop_dt,
+        config=make_config(),
+        sleep_fn=lambda _: None,
+        now_fn=lambda: next(times),
+    )
+
+    client.start_stream.assert_not_called()
+    assert mock_alarm.call_count == 2
+    tg_messages = [call.args[0] for call in mock_tg.call_args_list]
+    assert len(tg_messages) == 3
+    assert "переподключиться" in tg_messages[0]
+    assert "восстановлена" in tg_messages[1]
+    assert "23:00" in tg_messages[2]
+
+
+@patch("broadcast_checker.monitor.send_telegram")
+@patch("broadcast_checker.monitor.alarm")
+def test_stop_time_during_drop_prevents_restart(
+    mock_alarm: MagicMock,
+    mock_tg: MagicMock,
+) -> None:
+    client = MagicMock()
+    client.get_stream_status.side_effect = [
+        make_status(True),
+        make_status(False),
+    ]
+
+    stop_dt = datetime(2026, 12, 14, 23, 0, 0)
+    times = iter(
+        [
+            datetime(2026, 12, 14, 22, 59, 50),  # check 1
+            datetime(2026, 12, 14, 22, 59, 58),  # check 2 (dropped)
+            datetime(2026, 12, 14, 23, 0, 1),    # after 3s sleep, before start_stream
+        ]
+    )
+
+    monitor_loop(
+        client=client,
+        stop_dt=stop_dt,
+        config=make_config(),
+        sleep_fn=lambda _: None,
+        now_fn=lambda: next(times),
+    )
+
+    client.start_stream.assert_not_called()
+    client.stop_stream.assert_not_called()
+    assert mock_alarm.call_count == 1
+    assert mock_tg.call_count == 2
+
+
+def test_setup_logging_creates_file_with_timestamps(tmp_path: Path) -> None:
+    log_dir = tmp_path / "log"
+    log_path = setup_logging(log_dir=log_dir)
+    try:
+        logger.info("Тестовая запись запуска")
+        for handler in logger.handlers:
+            handler.flush()
+
+        assert log_path.exists()
+        content = log_path.read_text(encoding="utf-8")
+        assert "[INFO] Тестовая запись запуска" in content
+    finally:
+        for handler in list(logger.handlers):
+            handler.close()
+        logger.handlers.clear()
