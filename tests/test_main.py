@@ -13,7 +13,7 @@ from broadcast_checker.monitor import (
     monitor_loop,
     parse_stop_time,
     setup_logging,
-    stop_media_inputs,
+    pause_media_inputs,
 )
 
 
@@ -193,7 +193,7 @@ def test_setup_logging_creates_file_with_timestamps(tmp_path: Path) -> None:
         logger.handlers.clear()
 
 
-def test_stop_media_inputs_stops_only_media_and_ignores_others() -> None:
+def test_pause_media_inputs_pauses_only_media_and_ignores_others() -> None:
     client = MagicMock()
     client.get_input_list.return_value = SimpleNamespace(
         inputs=[
@@ -209,13 +209,13 @@ def test_stop_media_inputs_stops_only_media_and_ignores_others() -> None:
 
     client.trigger_media_input_action.side_effect = trigger_side_effect
 
-    stopped = stop_media_inputs(client)
+    paused = pause_media_inputs(client)
 
-    assert stopped == 2
+    assert paused == 2
     assert client.trigger_media_input_action.call_count == 3
     client.trigger_media_input_action.assert_any_call(
-        "IntroVideo", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP"
+        "IntroVideo", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"
     )
     client.trigger_media_input_action.assert_any_call(
-        "PlaylistVLC", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP"
+        "PlaylistVLC", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"
     )
