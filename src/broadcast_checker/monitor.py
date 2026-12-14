@@ -132,6 +132,32 @@ def create_obs_client(config: Config) -> obs.ReqClient:
     )
 
 
+def stop_media_inputs(client: obs.ReqClient) -> int:
+    """Stop playback on all media inputs in OBS. Returns number of stopped inputs."""
+    stopped = 0
+    try:
+        response = client.get_input_list()
+        inputs = getattr(response, "inputs", []) or []
+    except Exception as exc:
+        logger.warning("Не удалось получить список источников OBS: %s", exc)
+        return 0
+
+    for item in inputs:
+        name = item.get("inputName") if isinstance(item, dict) else None
+        if not name:
+            continue
+        try:
+            client.trigger_media_input_action(name, "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_STOP")
+            stopped += 1
+        except Exception:
+            # Ignore non-media inputs (audio, capture, text, etc.)
+            pass
+
+    if stopped:
+        logger.info("Остановлено воспроизведение медиаисточников: %d.", stopped)
+    return stopped
+
+
 def _stop_on_schedule(
     client: Optional[obs.ReqClient],
     stop_dt: datetime,
@@ -140,9 +166,11 @@ def _stop_on_schedule(
 ) -> None:
     msg = f"⏰ Наступило {stop_dt.strftime('%H:%M')}. Завершаю трансляцию по расписанию."
     logger.info(msg)
-    if is_active and client is not None:
-        client.stop_stream()
-        logger.info("Команда остановки трансляции отправлена в OBS.")
+    if client is not None:
+        if is_active:
+            client.stop_stream()
+            logger.info("Команда остановки трансляции отправлена в OBS.")
+        stop_media_inputs(client)
     send_telegram(msg, config.tg_bot_token, config.tg_chat_id)
     logger.info("Скрипт завершает работу.")
 
