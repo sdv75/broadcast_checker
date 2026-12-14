@@ -21,5 +21,6 @@ uv run broadcast-checker
 if errorlevel 1 (
     echo.
     echo Программа завершилась с ошибкой.
-    pause
 )
+echo.
+pause

@@ -4,6 +4,7 @@ import logging
 from logging.handlers import RotatingFileHandler
 import os
 from pathlib import Path
+import sys
 import time
 from typing import Callable, Optional
 import winsound
@@ -252,7 +253,7 @@ def main() -> None:
             "Не удалось подключиться к OBS. Проверь, запущен ли OBS и включен ли WebSocket. Ошибка: %s",
             exc,
         )
-        return
+        sys.exit(1)
 
     logger.info("Успешно подключено к OBS Studio. Отслеживание трансляции запущено.")
     monitor_loop(client, stop_dt, config)
