@@ -404,6 +404,11 @@ class BroadcastMonitor:
             buffer_seconds,
             stop_dt.strftime("%Y-%m-%d %H:%M:%S"),
         )
+        start_msg = (
+            f"🚀 Трансляция успешно запущена, зрители подключены "
+            f"(длительность: {duration_hours} ч, остановка в {stop_dt.strftime('%H:%M')})."
+        )
+        send_telegram(start_msg, self.config.tg_bot_token, self.config.tg_chat_id)
         self.monitor_loop(client, stop_dt)
 
     def run(self, manual_mode: bool = MANUAL_MODE) -> None:

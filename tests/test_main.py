@@ -277,7 +277,10 @@ def test_run_auto_executes_full_sequence_and_computes_stop_time() -> None:
         randint_fn=lambda a, b: 150,
     )
 
-    with patch.object(monitor, "monitor_loop") as loop_mock:
+    with (
+        patch.object(monitor, "monitor_loop") as loop_mock,
+        patch("broadcast_checker.monitor.send_telegram") as tg_mock,
+    ):
         monitor.run_auto(
             browser_factory=lambda: browser_mock,
             credentials_loader=lambda: ("login", "pass"),
@@ -291,4 +294,7 @@ def test_run_auto_executes_full_sequence_and_computes_stop_time() -> None:
     )
     assert sleeps == [17.5]
     browser_mock.wait_and_start_viewers.assert_called_once_with("login", "pass")
+    tg_mock.assert_called_once()
+    assert "Трансляция успешно запущена" in tg_mock.call_args.args[0]
+    assert "зрители подключены" in tg_mock.call_args.args[0]
     loop_mock.assert_called_once_with(client, datetime(2026, 12, 15, 20, 2, 30))
