@@ -15,14 +15,15 @@ import obsws_python as obs
 import requests
 
 from broadcast_checker.browser import TwitchBotBrowser, load_twitchbot_credentials
-
-MANUAL_MODE = False
-CHECK_INTERVAL = 5
-RETRY_INTERVAL = 3
-POST_START_DELAY_RANGE = (10.0, 30.0)
-STOP_BUFFER_SECONDS_RANGE = (100, 200)
-LOG_DIR = Path("log")
-LOG_FILE = LOG_DIR / "broadcast_checker.log"
+from broadcast_checker.const import (
+    CHECK_INTERVAL,
+    LOG_DIR,
+    LOG_FILE,
+    MANUAL_MODE,
+    POST_START_DELAY_RANGE,
+    RETRY_INTERVAL,
+    STOP_BUFFER_SECONDS_RANGE,
+)
 
 logger = logging.getLogger("broadcast_checker")
 

@@ -1,0 +1,22 @@
+from pathlib import Path
+
+# Режим работы: False — автоматический запуск и остановка, True — ручной режим
+MANUAL_MODE = False
+
+# Интервалы мониторинга OBS (секунды)
+CHECK_INTERVAL = 5
+RETRY_INTERVAL = 3
+
+# Диапазоны случайных пауз (секунды)
+POST_START_DELAY_RANGE = (10.0, 30.0)
+STOP_BUFFER_SECONDS_RANGE = (100, 200)
+
+# Логирование
+LOG_DIR = Path("log")
+LOG_FILE = LOG_DIR / "broadcast_checker.log"
+
+# Настройки браузера и Twitchbot
+STREAM_MANAGER_URL = "https://cabinet.twitchbot.pro/dashboard/stream-manager"
+DEFAULT_CDP_URL = "http://localhost:9222"
+DEFAULT_PROFILE_DIR = Path.home() / ".twitchbot-chrome-profile"
+BROWSER_POLL_INTERVAL = 5.0

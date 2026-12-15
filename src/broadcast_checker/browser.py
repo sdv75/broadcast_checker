@@ -18,9 +18,12 @@ from playwright.sync_api import (
     sync_playwright,
 )
 
-STREAM_MANAGER_URL = "https://cabinet.twitchbot.pro/dashboard/stream-manager"
-DEFAULT_CDP_URL = "http://localhost:9222"
-DEFAULT_PROFILE_DIR = Path.home() / ".twitchbot-chrome-profile"
+from broadcast_checker.const import (
+    BROWSER_POLL_INTERVAL,
+    DEFAULT_CDP_URL,
+    DEFAULT_PROFILE_DIR,
+    STREAM_MANAGER_URL,
+)
 
 logger = logging.getLogger("broadcast_checker.browser")
 
@@ -32,7 +35,7 @@ class TwitchBotBrowser:
         self,
         cdp_url: str = DEFAULT_CDP_URL,
         user_data_dir: Path = DEFAULT_PROFILE_DIR,
-        poll_interval: float = 5.0,
+        poll_interval: float = BROWSER_POLL_INTERVAL,
         sleep_fn: Callable[[float], None] = time.sleep,
     ) -> None:
         self.cdp_url = cdp_url
