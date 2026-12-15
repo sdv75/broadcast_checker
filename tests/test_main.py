@@ -224,7 +224,7 @@ def test_pause_media_inputs_pauses_only_media_and_ignores_others() -> None:
     )
 
 
-def test_start_media_inputs_restarts_and_falls_back_to_play() -> None:
+def test_start_media_inputs_plays_and_falls_back_to_restart() -> None:
     client = MagicMock()
     client.get_input_list.return_value = SimpleNamespace(
         inputs=[
@@ -237,8 +237,8 @@ def test_start_media_inputs_restarts_and_falls_back_to_play() -> None:
     def trigger_side_effect(name: str, action: str) -> None:
         if name == "Mic":
             raise RuntimeError("Not a media input")
-        if name == "PlaylistVLC" and action == "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART":
-            raise RuntimeError("Restart unsupported")
+        if name == "PlaylistVLC" and action == "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY":
+            raise RuntimeError("Play unsupported")
 
     client.trigger_media_input_action.side_effect = trigger_side_effect
 
@@ -246,10 +246,10 @@ def test_start_media_inputs_restarts_and_falls_back_to_play() -> None:
 
     assert started == 2
     client.trigger_media_input_action.assert_any_call(
-        "IntroVideo", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
+        "IntroVideo", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY"
     )
     client.trigger_media_input_action.assert_any_call(
-        "PlaylistVLC", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY"
+        "PlaylistVLC", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
     )
 
 
@@ -287,7 +287,7 @@ def test_run_auto_executes_full_sequence_and_computes_stop_time() -> None:
     browser_mock.wait_until_cooldown_cleared.assert_called_once_with("login", "pass")
     client.start_stream.assert_called_once_with()
     client.trigger_media_input_action.assert_called_once_with(
-        "Video", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
+        "Video", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY"
     )
     assert sleeps == [17.5]
     browser_mock.wait_and_start_viewers.assert_called_once_with("login", "pass")

@@ -170,17 +170,17 @@ def pause_media_inputs(client: obs.ReqClient) -> int:
 
 
 def start_media_inputs(client: obs.ReqClient) -> int:
-    """Start playback on all media inputs in OBS (RESTART, fallback to PLAY)."""
+    """Start playback on all media inputs in OBS (PLAY, fallback to RESTART)."""
     started = 0
     for name in _get_input_names(client):
         try:
-            client.trigger_media_input_action(name, "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART")
+            client.trigger_media_input_action(name, "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY")
             started += 1
             continue
         except Exception:
             pass
         try:
-            client.trigger_media_input_action(name, "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY")
+            client.trigger_media_input_action(name, "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART")
             started += 1
         except Exception:
             # Ignore non-media inputs (audio, capture, text, etc.)
