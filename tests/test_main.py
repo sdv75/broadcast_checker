@@ -7,13 +7,16 @@ import pytest
 
 from broadcast_checker.monitor import (
     CHECK_INTERVAL,
+    MANUAL_MODE,
     RETRY_INTERVAL,
+    BroadcastMonitor,
     Config,
     logger,
     monitor_loop,
     parse_stop_time,
-    setup_logging,
     pause_media_inputs,
+    setup_logging,
+    start_media_inputs,
 )
 
 
@@ -219,3 +222,73 @@ def test_pause_media_inputs_pauses_only_media_and_ignores_others() -> None:
     client.trigger_media_input_action.assert_any_call(
         "PlaylistVLC", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PAUSE"
     )
+
+
+def test_start_media_inputs_restarts_and_falls_back_to_play() -> None:
+    client = MagicMock()
+    client.get_input_list.return_value = SimpleNamespace(
+        inputs=[
+            {"inputName": "IntroVideo"},
+            {"inputName": "PlaylistVLC"},
+            {"inputName": "Mic"},
+        ]
+    )
+
+    def trigger_side_effect(name: str, action: str) -> None:
+        if name == "Mic":
+            raise RuntimeError("Not a media input")
+        if name == "PlaylistVLC" and action == "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART":
+            raise RuntimeError("Restart unsupported")
+
+    client.trigger_media_input_action.side_effect = trigger_side_effect
+
+    started = start_media_inputs(client)
+
+    assert started == 2
+    client.trigger_media_input_action.assert_any_call(
+        "IntroVideo", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
+    )
+    client.trigger_media_input_action.assert_any_call(
+        "PlaylistVLC", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_PLAY"
+    )
+
+
+def test_manual_mode_default_is_false() -> None:
+    assert MANUAL_MODE is False
+
+
+def test_run_auto_executes_full_sequence_and_computes_stop_time() -> None:
+    sleeps: list[float] = []
+    now = datetime(2026, 12, 15, 18, 0, 0)
+    client = MagicMock()
+    client.get_stream_status.return_value = make_status(False)
+    client.get_input_list.return_value = SimpleNamespace(inputs=[{"inputName": "Video"}])
+
+    browser_mock = MagicMock()
+    browser_mock.__enter__.return_value = browser_mock
+    browser_mock.wait_and_start_viewers.return_value = 2
+
+    monitor = BroadcastMonitor(
+        config=make_config(),
+        sleep_fn=sleeps.append,
+        now_fn=lambda: now,
+        client_factory=lambda _: client,
+        uniform_fn=lambda a, b: 17.5,
+        randint_fn=lambda a, b: 150,
+    )
+
+    with patch.object(monitor, "monitor_loop") as loop_mock:
+        monitor.run_auto(
+            browser_factory=lambda: browser_mock,
+            credentials_loader=lambda: ("login", "pass"),
+        )
+
+    browser_mock.login_if_needed.assert_called_once_with(browser_mock.page, "login", "pass")
+    browser_mock.wait_until_cooldown_cleared.assert_called_once_with("login", "pass")
+    client.start_stream.assert_called_once_with()
+    client.trigger_media_input_action.assert_called_once_with(
+        "Video", "OBS_WEBSOCKET_MEDIA_INPUT_ACTION_RESTART"
+    )
+    assert sleeps == [17.5]
+    browser_mock.wait_and_start_viewers.assert_called_once_with("login", "pass")
+    loop_mock.assert_called_once_with(client, datetime(2026, 12, 15, 20, 2, 30))
