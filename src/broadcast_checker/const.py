@@ -6,6 +6,7 @@ MANUAL_MODE = False
 # Интервалы мониторинга OBS (секунды)
 CHECK_INTERVAL = 5
 RETRY_INTERVAL = 3
+POWER_CHECK_INTERVAL = 5
 
 # Диапазоны случайных пауз (секунды)
 POST_START_DELAY_RANGE = (10.0, 30.0)

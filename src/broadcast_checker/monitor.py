@@ -24,6 +24,7 @@ from broadcast_checker.const import (
     RETRY_INTERVAL,
     STOP_BUFFER_SECONDS_RANGE,
 )
+from broadcast_checker.power import PowerMonitor
 
 logger = logging.getLogger("broadcast_checker")
 
@@ -204,6 +205,7 @@ class BroadcastMonitor:
         client_factory: Optional[Callable[[Config], obs.ReqClient]] = None,
         uniform_fn: Callable[[float, float], float] = random.uniform,
         randint_fn: Callable[[int, int], int] = random.randint,
+        power_monitor_factory: Optional[Callable[[Config], PowerMonitor]] = None,
     ) -> None:
         self.config = config
         self.sleep_fn = sleep_fn
@@ -211,6 +213,14 @@ class BroadcastMonitor:
         self.client_factory = client_factory or create_obs_client
         self.uniform_fn = uniform_fn
         self.randint_fn = randint_fn
+        self.power_monitor_factory = power_monitor_factory or self._create_power_monitor
+
+    @staticmethod
+    def _create_power_monitor(config: Config) -> PowerMonitor:
+        return PowerMonitor(
+            notify_fn=lambda text: send_telegram(text, config.tg_bot_token, config.tg_chat_id),
+            alarm_fn=alarm,
+        )
 
     def connect_obs_with_retry(self, max_attempts: Optional[int] = None) -> obs.ReqClient:
         """Connect to OBS WebSocket, retrying on transient failures."""
@@ -413,12 +423,17 @@ class BroadcastMonitor:
 
     def run(self, manual_mode: bool = MANUAL_MODE) -> None:
         """Run the monitor in either manual or automatic mode."""
-        if manual_mode:
-            logger.info("Режим работы: ручной (MANUAL_MODE=True).")
-            self.run_manual()
-        else:
-            logger.info("Режим работы: автоматический (MANUAL_MODE=False).")
-            self.run_auto()
+        power_monitor = self.power_monitor_factory(self.config)
+        power_monitor.start()
+        try:
+            if manual_mode:
+                logger.info("Режим работы: ручной (MANUAL_MODE=True).")
+                self.run_manual()
+            else:
+                logger.info("Режим работы: автоматический (MANUAL_MODE=False).")
+                self.run_auto()
+        finally:
+            power_monitor.stop()
 
 
 def monitor_loop(
