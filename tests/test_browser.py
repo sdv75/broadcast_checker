@@ -3,7 +3,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
-from broadcast_checker.browser import STREAM_MANAGER_URL, TwitchBotBrowser
+from broadcast_checker.browser import STREAM_MANAGER_URL, TWITCH_DASHBOARD_URL, TwitchBotBrowser
 
 
 def test_login_if_needed_skips_when_already_logged_in() -> None:
@@ -214,3 +214,36 @@ def test_wait_and_start_viewers_polls_until_ready() -> None:
     assert duration == 2
     assert try_mock.call_count == 3
     assert sleeps == [5.0, 5.0]
+
+
+def test_ensure_twitch_dashboard_tab_opens_second_tab_and_keeps_first_active() -> None:
+    bot = TwitchBotBrowser()
+    first_tab = MagicMock()
+    second_tab = MagicMock()
+    second_tab.url = "about:blank"
+    context = MagicMock()
+    context.pages = [first_tab]
+    context.new_page.return_value = second_tab
+    bot._page = first_tab
+
+    bot.ensure_twitch_dashboard_tab(context)
+
+    context.new_page.assert_called_once_with()
+    second_tab.goto.assert_called_once_with(TWITCH_DASHBOARD_URL, wait_until="domcontentloaded")
+    first_tab.bring_to_front.assert_called_once_with()
+
+
+def test_ensure_twitch_dashboard_tab_skips_reload_when_already_open() -> None:
+    bot = TwitchBotBrowser()
+    first_tab = MagicMock()
+    second_tab = MagicMock()
+    second_tab.url = TWITCH_DASHBOARD_URL
+    context = MagicMock()
+    context.pages = [first_tab, second_tab]
+    bot._page = first_tab
+
+    bot.ensure_twitch_dashboard_tab(context)
+
+    context.new_page.assert_not_called()
+    second_tab.goto.assert_not_called()
+    first_tab.bring_to_front.assert_called_once_with()

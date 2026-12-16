@@ -23,6 +23,7 @@ from broadcast_checker.const import (
     DEFAULT_CDP_URL,
     DEFAULT_PROFILE_DIR,
     STREAM_MANAGER_URL,
+    TWITCH_DASHBOARD_URL,
 )
 
 logger = logging.getLogger("broadcast_checker.browser")
@@ -116,7 +117,20 @@ class TwitchBotBrowser:
             else self._browser.new_context()
         )
         self._page = context.pages[0] if context.pages else context.new_page()
+        self.ensure_twitch_dashboard_tab(context)
         return self._page
+
+    def ensure_twitch_dashboard_tab(self, context) -> None:
+        """Ensure TWITCH_DASHBOARD_URL is open in the second browser tab."""
+        try:
+            second_tab = context.pages[1] if len(context.pages) >= 2 else context.new_page()
+            if not second_tab.url.startswith(TWITCH_DASHBOARD_URL):
+                logger.info("Открываю Twitch Dashboard во второй вкладке: %s", TWITCH_DASHBOARD_URL)
+                second_tab.goto(TWITCH_DASHBOARD_URL, wait_until="domcontentloaded")
+            if self._page is not None:
+                self._page.bring_to_front()
+        except Exception as exc:
+            logger.warning("Не удалось открыть вторую вкладку Twitch Dashboard: %s", exc)
 
     def reconnect(self) -> Page:
         """Recover the Chrome CDP connection and return a fresh Page."""

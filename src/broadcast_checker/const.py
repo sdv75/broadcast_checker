@@ -17,6 +17,7 @@ LOG_FILE = LOG_DIR / "broadcast_checker.log"
 
 # Настройки браузера и Twitchbot
 STREAM_MANAGER_URL = "https://cabinet.twitchbot.pro/dashboard/stream-manager"
+TWITCH_DASHBOARD_URL = "https://dashboard.twitch.tv/u/sdv_75/stream-manager"
 DEFAULT_CDP_URL = "http://localhost:9222"
 DEFAULT_PROFILE_DIR = Path.home() / ".twitchbot-chrome-profile"
 BROWSER_POLL_INTERVAL = 5.0
