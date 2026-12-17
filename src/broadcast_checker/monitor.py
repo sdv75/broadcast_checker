@@ -17,6 +17,7 @@ import requests
 from broadcast_checker.browser import TwitchBotBrowser, load_twitchbot_credentials
 from broadcast_checker.const import (
     CHECK_INTERVAL,
+    FALLBACK_STREAM_DURATION_SECONDS_RANGE,
     LOG_DIR,
     LOG_FILE,
     MANUAL_MODE,
@@ -407,16 +408,31 @@ class BroadcastMonitor:
 
             duration_hours = browser.wait_and_start_viewers(login, password)
 
-        buffer_seconds = self.randint_fn(*STOP_BUFFER_SECONDS_RANGE)
-        stop_dt = self.now_fn() + timedelta(hours=duration_hours, seconds=buffer_seconds)
-        logger.info(
-            "Буфер к длительности трансляции: %d сек. Запланирована остановка: %s",
-            buffer_seconds,
-            stop_dt.strftime("%Y-%m-%d %H:%M:%S"),
-        )
+        if duration_hours is not None:
+            buffer_seconds = self.randint_fn(*STOP_BUFFER_SECONDS_RANGE)
+            stop_dt = self.now_fn() + timedelta(hours=duration_hours, seconds=buffer_seconds)
+            logger.info(
+                "Буфер к длительности трансляции: %d сек. Запланирована остановка: %s",
+                buffer_seconds,
+                stop_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            )
+            duration_label = f"{duration_hours} ч"
+        else:
+            fallback_seconds = self.randint_fn(*FALLBACK_STREAM_DURATION_SECONDS_RANGE)
+            stop_dt = self.now_fn() + timedelta(seconds=fallback_seconds)
+            hours, remainder = divmod(fallback_seconds, 3600)
+            minutes = remainder // 60
+            duration_label = f"{hours} ч {minutes:02d} мин"
+            logger.warning(
+                "Время трансляции не получено от браузера. Использую запасную длительность (%s). "
+                "Запланирована остановка: %s",
+                duration_label,
+                stop_dt.strftime("%Y-%m-%d %H:%M:%S"),
+            )
+
         start_msg = (
             f"🚀 Трансляция успешно запущена, зрители подключены "
-            f"(длительность: {duration_hours} ч, остановка в {stop_dt.strftime('%H:%M')})."
+            f"(длительность: {duration_label}, остановка в {stop_dt.strftime('%H:%M')})."
         )
         send_telegram(start_msg, self.config.tg_bot_token, self.config.tg_chat_id)
         self.monitor_loop(client, stop_dt)

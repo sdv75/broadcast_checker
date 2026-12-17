@@ -172,6 +172,38 @@ def test_confirm_start_viewers_dialog_checks_box_and_returns_duration() -> None:
     dialog.wait_for.assert_any_call(state="hidden", timeout=10000)
 
 
+def test_confirm_start_viewers_dialog_returns_none_when_duration_missing() -> None:
+    bot = TwitchBotBrowser()
+    page = MagicMock()
+    dialog = MagicMock()
+    page.get_by_role.return_value.filter.return_value.first = dialog
+    dialog.get_by_text.return_value.first.inner_text.side_effect = TimeoutError("not found")
+
+    duration = bot.confirm_start_viewers_dialog(page)
+
+    assert duration is None
+    dialog.get_by_role.assert_any_call("checkbox")
+    dialog.get_by_role.return_value.check.assert_called_once_with()
+    dialog.get_by_role.assert_any_call("button", name="Да, запустить")
+    dialog.get_by_role.return_value.click.assert_called_once_with()
+    dialog.wait_for.assert_any_call(state="hidden", timeout=10000)
+
+
+def test_wait_and_start_viewers_returns_none_when_duration_not_obtained() -> None:
+    bot = TwitchBotBrowser(poll_interval=5.0, sleep_fn=lambda _: None)
+    bot._page = MagicMock()
+    section, _, _ = _make_section(not_live=False, live=True, next_run=False)
+    bot._page.locator.return_value.first = section
+
+    with (
+        patch.object(bot, "ensure_stream_manager_page"),
+        patch.object(bot, "confirm_start_viewers_dialog", return_value=None),
+    ):
+        duration = bot.wait_and_start_viewers("u", "p")
+
+    assert duration is None
+
+
 def test_try_start_viewers_checks_live_and_clicks_start() -> None:
     bot = TwitchBotBrowser()
     page = MagicMock()

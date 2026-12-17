@@ -11,6 +11,7 @@ POWER_CHECK_INTERVAL = 5
 # Диапазоны случайных пауз (секунды)
 POST_START_DELAY_RANGE = (10.0, 30.0)
 STOP_BUFFER_SECONDS_RANGE = (100, 200)
+FALLBACK_STREAM_DURATION_SECONDS_RANGE = (8 * 3600, 8 * 3600 + 10 * 60)
 
 # Логирование
 LOG_DIR = Path("log")

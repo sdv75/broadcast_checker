@@ -27,6 +27,7 @@ from broadcast_checker.const import (
 )
 
 logger = logging.getLogger("broadcast_checker.browser")
+_DURATION_UNKNOWN = object()
 
 
 class TwitchBotBrowser:
@@ -237,20 +238,25 @@ class TwitchBotBrowser:
                     logger.warning("Не удалось переподключиться к Chrome: %s", reconn_exc)
             self.sleep_fn(self.poll_interval)
 
-    def confirm_start_viewers_dialog(self, page: Page, timeout_ms: int = 10000) -> int:
-        """Confirm the start-viewers modal, log and return duration in hours."""
+    def confirm_start_viewers_dialog(self, page: Page, timeout_ms: int = 10000) -> int | None:
+        """Confirm the start-viewers modal, log and return duration in hours (or None if unavailable)."""
         dialog = page.get_by_role("dialog").filter(has_text="Запустить зрителей?").first
         dialog.wait_for(state="visible", timeout=timeout_ms)
 
-        duration_text = (
-            dialog.get_by_text(re.compile(r"Продолжительность:\s*\d+\s*ч\."))
-            .first.inner_text()
-        )
-        match = re.search(r"(\d+)", duration_text)
-        if not match:
-            raise ValueError(f"Could not parse duration from: {duration_text!r}")
-        duration_hours = int(match.group(1))
-        logger.info("Длительность трансляции: %d ч.", duration_hours)
+        duration_hours: int | None = None
+        try:
+            duration_text = (
+                dialog.get_by_text(re.compile(r"Продолжительность:\s*\d+\s*ч\."))
+                .first.inner_text(timeout=2000)
+            )
+            match = re.search(r"(\d+)", duration_text)
+            if match:
+                duration_hours = int(match.group(1))
+                logger.info("Длительность трансляции: %d ч.", duration_hours)
+            else:
+                logger.warning("Не удалось распознать длительность трансляции из: %r", duration_text)
+        except Exception as exc:
+            logger.warning("Не удалось получить длительность трансляции из браузера: %s", exc)
 
         dialog.get_by_role("checkbox").check()
         dialog.get_by_role("button", name="Да, запустить").click()
@@ -258,7 +264,7 @@ class TwitchBotBrowser:
         logger.info("Запуск зрителей подтверждён в модальном окне.")
         return duration_hours
 
-    def try_start_viewers(self, page: Page, check_live_timeout_ms: int = 5000) -> int | None:
+    def try_start_viewers(self, page: Page, check_live_timeout_ms: int = 5000) -> int | object | None:
         """Run the 3 panel checks, click 'Запустить зрителей', and return duration hours."""
         section = page.locator("section.tb-panel", has_text="Запуск зрителей").first
 
@@ -296,20 +302,23 @@ class TwitchBotBrowser:
 
         logger.info("Все 3 проверки пройдены — нажимаю «Запустить зрителей».")
         btn.click()
-        return self.confirm_start_viewers_dialog(page)
+        duration_hours = self.confirm_start_viewers_dialog(page)
+        return duration_hours if duration_hours is not None else _DURATION_UNKNOWN
 
     def wait_and_start_viewers(
         self,
         login: str | None = None,
         password: str | None = None,
-    ) -> int:
-        """Poll stream-manager panel until viewers are started and return duration hours."""
+    ) -> int | None:
+        """Poll stream-manager panel until viewers are started and return duration hours (or None)."""
         while True:
             try:
                 self.ensure_stream_manager_page(self.page, login, password)
-                duration_hours = self.try_start_viewers(self.page)
-                if duration_hours is not None:
-                    return duration_hours
+                result = self.try_start_viewers(self.page)
+                if result is _DURATION_UNKNOWN:
+                    return None
+                if result is not None:
+                    return result  # type: ignore[return-value]
             except Exception as exc:
                 logger.warning("Ошибка при попытке запуска зрителей: %s", exc)
                 try:
@@ -338,7 +347,8 @@ def main() -> int:
     with TwitchBotBrowser() as bot:
         bot.login_if_needed(bot.page, login, password)
         bot.wait_until_cooldown_cleared(login, password)
-        return bot.wait_and_start_viewers(login, password)
+        duration = bot.wait_and_start_viewers(login, password)
+        return duration if duration is not None else 0
 
 
 if __name__ == "__main__":

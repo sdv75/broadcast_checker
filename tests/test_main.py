@@ -5,6 +5,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 
+from broadcast_checker.const import FALLBACK_STREAM_DURATION_SECONDS_RANGE
 from broadcast_checker.monitor import (
     CHECK_INTERVAL,
     MANUAL_MODE,
@@ -298,3 +299,43 @@ def test_run_auto_executes_full_sequence_and_computes_stop_time() -> None:
     assert "Трансляция успешно запущена" in tg_mock.call_args.args[0]
     assert "зрители подключены" in tg_mock.call_args.args[0]
     loop_mock.assert_called_once_with(client, datetime(2026, 12, 15, 20, 2, 30))
+
+
+def test_run_auto_uses_fallback_duration_when_browser_returns_none() -> None:
+    now = datetime(2026, 12, 15, 18, 0, 0)
+    client = MagicMock()
+    client.get_stream_status.return_value = make_status(False)
+    client.get_input_list.return_value = SimpleNamespace(inputs=[])
+
+    browser_mock = MagicMock()
+    browser_mock.__enter__.return_value = browser_mock
+    browser_mock.wait_and_start_viewers.return_value = None
+
+    randint_calls: list[tuple[int, int]] = []
+
+    def fake_randint(a: int, b: int) -> int:
+        randint_calls.append((a, b))
+        return 8 * 3600 + 5 * 60
+
+    monitor = BroadcastMonitor(
+        config=make_config(),
+        sleep_fn=lambda _: None,
+        now_fn=lambda: now,
+        client_factory=lambda _: client,
+        uniform_fn=lambda a, b: 10.0,
+        randint_fn=fake_randint,
+    )
+
+    with (
+        patch.object(monitor, "monitor_loop") as loop_mock,
+        patch("broadcast_checker.monitor.send_telegram") as tg_mock,
+    ):
+        monitor.run_auto(
+            browser_factory=lambda: browser_mock,
+            credentials_loader=lambda: ("login", "pass"),
+        )
+
+    assert FALLBACK_STREAM_DURATION_SECONDS_RANGE == (8 * 3600, 8 * 3600 + 10 * 60)
+    assert randint_calls == [FALLBACK_STREAM_DURATION_SECONDS_RANGE]
+    assert "8 ч 05 мин" in tg_mock.call_args.args[0]
+    loop_mock.assert_called_once_with(client, datetime(2026, 12, 16, 2, 5, 0))
