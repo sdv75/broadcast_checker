@@ -359,12 +359,13 @@ def test_click_twitch_ad_button_waits_until_enabled_and_clicks() -> None:
     enabled_btn.first.get_attribute.return_value = None
     enabled_btn.first.is_enabled.return_value = True
 
-    page.get_by_role.side_effect = [disabled_btn, enabled_btn]
+    page.locator.side_effect = [disabled_btn, enabled_btn]
 
     clicked = bot.click_twitch_ad_button("2 мин.", timeout_seconds=30.0, poll_interval=5.0)
 
     assert clicked is True
     page.bring_to_front.assert_called_once_with()
+    page.locator.assert_any_call('button[data-quick-action="true"]', has_text="2 мин.")
     enabled_btn.first.click.assert_called_once_with()
     assert sleeps == [5.0]
 
@@ -386,4 +387,4 @@ def test_click_twitch_ad_button_stops_when_stop_event_set() -> None:
     )
 
     assert clicked is False
-    page.get_by_role.assert_not_called()
+    page.locator.assert_not_called()

@@ -252,7 +252,7 @@ class TwitchBotBrowser:
     @staticmethod
     def _find_clickable_ad_button(page: Page, label: str) -> Optional[Locator]:
         """Return the ad button locator if it is visible and enabled, otherwise None."""
-        buttons = page.get_by_role("button", name=label)
+        buttons = page.locator('button[data-quick-action="true"]', has_text=label)
         if buttons.count() == 0:
             return None
         btn = buttons.first
@@ -261,6 +261,8 @@ class TwitchBotBrowser:
         if btn.get_attribute("disabled") is not None:
             return None
         if (btn.get_attribute("aria-disabled") or "").lower() == "true":
+            return None
+        if "quick-action-layout--disabled" in (btn.get_attribute("class") or ""):
             return None
         if not btn.is_enabled():
             return None
