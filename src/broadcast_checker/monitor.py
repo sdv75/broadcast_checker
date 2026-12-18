@@ -14,6 +14,7 @@ from dotenv import load_dotenv
 import obsws_python as obs
 import requests
 
+from broadcast_checker.ads import TwitchAdScheduler
 from broadcast_checker.browser import TwitchBotBrowser, load_twitchbot_credentials
 from broadcast_checker.const import (
     CHECK_INTERVAL,
@@ -207,6 +208,7 @@ class BroadcastMonitor:
         uniform_fn: Callable[[float, float], float] = random.uniform,
         randint_fn: Callable[[int, int], int] = random.randint,
         power_monitor_factory: Optional[Callable[[Config], PowerMonitor]] = None,
+        ad_scheduler_factory: Optional[Callable[[bool], TwitchAdScheduler]] = None,
     ) -> None:
         self.config = config
         self.sleep_fn = sleep_fn
@@ -215,6 +217,12 @@ class BroadcastMonitor:
         self.uniform_fn = uniform_fn
         self.randint_fn = randint_fn
         self.power_monitor_factory = power_monitor_factory or self._create_power_monitor
+        self.ad_scheduler_factory = ad_scheduler_factory or self._create_ad_scheduler
+        self._auto_launch_chrome = True
+
+    @staticmethod
+    def _create_ad_scheduler(auto_launch_chrome: bool) -> TwitchAdScheduler:
+        return TwitchAdScheduler(auto_launch_chrome=auto_launch_chrome)
 
     @staticmethod
     def _create_power_monitor(config: Config) -> PowerMonitor:
@@ -291,78 +299,84 @@ class BroadcastMonitor:
         notified_reconnect = False
         restart_attempts = 0
 
-        while True:
-            try:
-                status = client.get_stream_status()
-                is_active = bool(status.output_active)
-                is_reconnecting = bool(status.output_reconnecting)
-
-                if stop_dt is not None and self.now_fn() >= stop_dt:
-                    self.stop_on_schedule(client, stop_dt, is_active=is_active)
-                    break
-
-                if is_active and not is_reconnecting:
-                    if notified_drop or notified_reconnect:
-                        msg = "✅ Трансляция восстановлена и идет стабильно."
-                        logger.info(msg)
-                        send_telegram(msg, self.config.tg_bot_token, self.config.tg_chat_id)
-                        notified_drop = False
-                        notified_reconnect = False
-                        restart_attempts = 0
-                    elif not was_streaming:
-                        logger.info("[OK] Трансляция активна и идет стабильно.")
-                    was_streaming = True
-                    self.sleep_fn(CHECK_INTERVAL)
-
-                elif is_reconnecting:
-                    msg = "⚠️ Потеряно соединение с Twitch! OBS пытается переподключиться..."
-                    logger.warning(msg)
-                    alarm()
-                    if not notified_reconnect:
-                        send_telegram(msg, self.config.tg_bot_token, self.config.tg_chat_id)
-                        notified_reconnect = True
-                    was_streaming = True
-                    self.sleep_fn(CHECK_INTERVAL)
-
-                elif not is_active and was_streaming:
-                    msg = "🚨 Трансляция на Twitch ОТВАЛИЛАСЬ! Пытаюсь восстановить..."
-                    logger.warning(msg)
-                    alarm()
-                    if not notified_drop:
-                        send_telegram(msg, self.config.tg_bot_token, self.config.tg_chat_id)
-                        notified_drop = True
-
-                    self.sleep_fn(RETRY_INTERVAL)
-                    if stop_dt is not None and self.now_fn() >= stop_dt:
-                        self.stop_on_schedule(client, stop_dt, is_active=False)
-                        break
-                    restart_attempts += 1
-                    logger.info(
-                        "🔄 Отправка команды перезапуска трансляции в OBS (попытка #%d).",
-                        restart_attempts,
-                    )
-                    client.start_stream()
-
-                else:
-                    self.sleep_fn(CHECK_INTERVAL)
-
-            except KeyboardInterrupt:
-                logger.info("Скрипт остановлен пользователем (Ctrl+C).")
-                break
-            except Exception as exc:
-                logger.error("Ошибка связи с OBS: %s", exc)
-                if stop_dt is not None and self.now_fn() >= stop_dt:
-                    self.stop_on_schedule(None, stop_dt, is_active=False)
-                    break
-                self.sleep_fn(CHECK_INTERVAL)
+        ad_scheduler = self.ad_scheduler_factory(self._auto_launch_chrome)
+        ad_scheduler.start()
+        try:
+            while True:
                 try:
-                    client = self.client_factory(self.config)
-                    logger.info("Связь с OBS восстановлена.")
-                except Exception:
-                    pass
+                    status = client.get_stream_status()
+                    is_active = bool(status.output_active)
+                    is_reconnecting = bool(status.output_reconnecting)
+
+                    if stop_dt is not None and self.now_fn() >= stop_dt:
+                        self.stop_on_schedule(client, stop_dt, is_active=is_active)
+                        break
+
+                    if is_active and not is_reconnecting:
+                        if notified_drop or notified_reconnect:
+                            msg = "✅ Трансляция восстановлена и идет стабильно."
+                            logger.info(msg)
+                            send_telegram(msg, self.config.tg_bot_token, self.config.tg_chat_id)
+                            notified_drop = False
+                            notified_reconnect = False
+                            restart_attempts = 0
+                        elif not was_streaming:
+                            logger.info("[OK] Трансляция активна и идет стабильно.")
+                        was_streaming = True
+                        self.sleep_fn(CHECK_INTERVAL)
+
+                    elif is_reconnecting:
+                        msg = "⚠️ Потеряно соединение с Twitch! OBS пытается переподключиться..."
+                        logger.warning(msg)
+                        alarm()
+                        if not notified_reconnect:
+                            send_telegram(msg, self.config.tg_bot_token, self.config.tg_chat_id)
+                            notified_reconnect = True
+                        was_streaming = True
+                        self.sleep_fn(CHECK_INTERVAL)
+
+                    elif not is_active and was_streaming:
+                        msg = "🚨 Трансляция на Twitch ОТВАЛИЛАСЬ! Пытаюсь восстановить..."
+                        logger.warning(msg)
+                        alarm()
+                        if not notified_drop:
+                            send_telegram(msg, self.config.tg_bot_token, self.config.tg_chat_id)
+                            notified_drop = True
+
+                        self.sleep_fn(RETRY_INTERVAL)
+                        if stop_dt is not None and self.now_fn() >= stop_dt:
+                            self.stop_on_schedule(client, stop_dt, is_active=False)
+                            break
+                        restart_attempts += 1
+                        logger.info(
+                            "🔄 Отправка команды перезапуска трансляции в OBS (попытка #%d).",
+                            restart_attempts,
+                        )
+                        client.start_stream()
+
+                    else:
+                        self.sleep_fn(CHECK_INTERVAL)
+
+                except KeyboardInterrupt:
+                    logger.info("Скрипт остановлен пользователем (Ctrl+C).")
+                    break
+                except Exception as exc:
+                    logger.error("Ошибка связи с OBS: %s", exc)
+                    if stop_dt is not None and self.now_fn() >= stop_dt:
+                        self.stop_on_schedule(None, stop_dt, is_active=False)
+                        break
+                    self.sleep_fn(CHECK_INTERVAL)
+                    try:
+                        client = self.client_factory(self.config)
+                        logger.info("Связь с OBS восстановлена.")
+                    except Exception:
+                        pass
+        finally:
+            ad_scheduler.stop()
 
     def run_manual(self) -> None:
         """Run in manual mode: prompt for stop time and monitor an already-started stream."""
+        self._auto_launch_chrome = True
         stop_dt = ask_stop_time()
         if stop_dt is not None:
             logger.info(
@@ -390,6 +404,7 @@ class BroadcastMonitor:
         credentials_loader: Callable[[], tuple[str | None, str | None]] = load_twitchbot_credentials,
     ) -> None:
         """Run in automatic mode: wait for Twitchbot window, start OBS/media, launch viewers, monitor."""
+        self._auto_launch_chrome = True
         login, password = credentials_loader()
 
         with browser_factory() as browser:
@@ -407,6 +422,7 @@ class BroadcastMonitor:
             self.sleep_fn(post_start_delay)
 
             duration_hours = browser.wait_and_start_viewers(login, password)
+            browser.focus_twitch_tab()
 
         if duration_hours is not None:
             buffer_seconds = self.randint_fn(*STOP_BUFFER_SECONDS_RANGE)

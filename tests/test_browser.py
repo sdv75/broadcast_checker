@@ -1,4 +1,5 @@
 from pathlib import Path
+import threading
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -63,8 +64,33 @@ def test_ensure_chrome_cdp_noop_when_already_ready() -> None:
         popen.assert_not_called()
 
 
-def test_ensure_chrome_cdp_launches_chrome_when_not_ready(tmp_path: Path) -> None:
-    bot = TwitchBotBrowser("http://localhost:9222", user_data_dir=tmp_path, sleep_fn=lambda _: None)
+def test_ensure_chrome_cdp_launches_bat_when_present(tmp_path: Path) -> None:
+    bat_file = tmp_path / "start_chrome.bat"
+    bat_file.write_text("@echo off\n", encoding="utf-8")
+    bot = TwitchBotBrowser(
+        "http://localhost:9222",
+        user_data_dir=tmp_path,
+        sleep_fn=lambda _: None,
+        chrome_bat_path=bat_file,
+    )
+    with (
+        patch.object(bot, "is_cdp_ready", side_effect=[False, False, True]),
+        patch("broadcast_checker.browser.subprocess.Popen") as popen,
+    ):
+        bot.ensure_chrome_cdp()
+
+        popen.assert_called_once()
+        args = popen.call_args[0][0]
+        assert args == ["cmd", "/c", str(bat_file)]
+
+
+def test_ensure_chrome_cdp_launches_chrome_fallback_when_bat_missing(tmp_path: Path) -> None:
+    bot = TwitchBotBrowser(
+        "http://localhost:9222",
+        user_data_dir=tmp_path,
+        sleep_fn=lambda _: None,
+        chrome_bat_path=tmp_path / "missing.bat",
+    )
     with (
         patch.object(bot, "is_cdp_ready", side_effect=[False, False, True]),
         patch.object(bot, "find_chrome_executable", return_value="C:/Chrome/chrome.exe"),
@@ -77,6 +103,17 @@ def test_ensure_chrome_cdp_launches_chrome_when_not_ready(tmp_path: Path) -> Non
         assert args[0] == "C:/Chrome/chrome.exe"
         assert "--remote-debugging-port=9222" in args
         assert f"--user-data-dir={tmp_path}" in args
+
+
+def test_ensure_chrome_cdp_raises_when_auto_launch_disabled() -> None:
+    bot = TwitchBotBrowser("http://localhost:9222", auto_launch_chrome=False)
+    with (
+        patch.object(bot, "is_cdp_ready", return_value=False),
+        patch("broadcast_checker.browser.subprocess.Popen") as popen,
+    ):
+        with pytest.raises(RuntimeError, match="start_chrome.bat"):
+            bot.ensure_chrome_cdp()
+        popen.assert_not_called()
 
 
 def test_ensure_stream_manager_page_navigates_only_when_needed() -> None:
@@ -248,34 +285,105 @@ def test_wait_and_start_viewers_polls_until_ready() -> None:
     assert sleeps == [5.0, 5.0]
 
 
-def test_ensure_twitch_dashboard_tab_opens_second_tab_and_keeps_first_active() -> None:
+def test_normalize_tabs_preserves_existing_urls_and_closes_extras() -> None:
     bot = TwitchBotBrowser()
-    first_tab = MagicMock()
-    second_tab = MagicMock()
-    second_tab.url = "about:blank"
+    tab_extra1 = MagicMock(url="https://example.com/extra1")
+    tab_twitch = MagicMock(url=TWITCH_DASHBOARD_URL)
+    tab_bot = MagicMock(url=STREAM_MANAGER_URL)
+    tab_extra2 = MagicMock(url="https://example.com/extra2")
     context = MagicMock()
-    context.pages = [first_tab]
-    context.new_page.return_value = second_tab
-    bot._page = first_tab
+    context.pages = [tab_extra1, tab_twitch, tab_bot, tab_extra2]
 
-    bot.ensure_twitch_dashboard_tab(context)
+    bot_tab, twitch_tab = bot.normalize_tabs(context)
 
-    context.new_page.assert_called_once_with()
-    second_tab.goto.assert_called_once_with(TWITCH_DASHBOARD_URL, wait_until="domcontentloaded")
-    first_tab.bring_to_front.assert_called_once_with()
-
-
-def test_ensure_twitch_dashboard_tab_skips_reload_when_already_open() -> None:
-    bot = TwitchBotBrowser()
-    first_tab = MagicMock()
-    second_tab = MagicMock()
-    second_tab.url = TWITCH_DASHBOARD_URL
-    context = MagicMock()
-    context.pages = [first_tab, second_tab]
-    bot._page = first_tab
-
-    bot.ensure_twitch_dashboard_tab(context)
-
+    assert bot_tab is tab_bot
+    assert twitch_tab is tab_twitch
+    tab_bot.goto.assert_not_called()
+    tab_twitch.goto.assert_not_called()
+    tab_extra1.close.assert_called_once_with()
+    tab_extra2.close.assert_called_once_with()
     context.new_page.assert_not_called()
-    second_tab.goto.assert_not_called()
-    first_tab.bring_to_front.assert_called_once_with()
+
+
+def test_normalize_tabs_reuses_wrong_url_tabs_and_closes_extras() -> None:
+    bot = TwitchBotBrowser()
+    tab1 = MagicMock(url="https://example.com/one")
+    tab2 = MagicMock(url="https://example.com/two")
+    tab3 = MagicMock(url="https://example.com/three")
+    context = MagicMock()
+    context.pages = [tab1, tab2, tab3]
+
+    bot_tab, twitch_tab = bot.normalize_tabs(context)
+
+    assert bot_tab is tab1
+    assert twitch_tab is tab2
+    tab1.goto.assert_called_once_with(STREAM_MANAGER_URL, wait_until="domcontentloaded")
+    tab2.goto.assert_called_once_with(TWITCH_DASHBOARD_URL, wait_until="domcontentloaded")
+    tab3.close.assert_called_once_with()
+    context.new_page.assert_not_called()
+
+
+def test_normalize_tabs_creates_missing_tab_when_only_one_open() -> None:
+    bot = TwitchBotBrowser()
+    tab1 = MagicMock(url=TWITCH_DASHBOARD_URL)
+    new_tab = MagicMock(url="about:blank")
+    context = MagicMock()
+    context.pages = [tab1]
+    context.new_page.return_value = new_tab
+
+    bot_tab, twitch_tab = bot.normalize_tabs(context)
+
+    assert bot_tab is new_tab
+    assert twitch_tab is tab1
+    tab1.goto.assert_not_called()
+    context.new_page.assert_called_once_with()
+    new_tab.goto.assert_called_once_with(STREAM_MANAGER_URL, wait_until="domcontentloaded")
+
+
+def test_click_twitch_ad_button_waits_until_enabled_and_clicks() -> None:
+    sleeps: list[float] = []
+    bot = TwitchBotBrowser(sleep_fn=sleeps.append)
+    page = MagicMock()
+    page.url = TWITCH_DASHBOARD_URL
+    bot._twitch_page = page
+
+    disabled_btn = MagicMock()
+    disabled_btn.count.return_value = 1
+    disabled_btn.first.is_visible.return_value = True
+    disabled_btn.first.get_attribute.side_effect = lambda attr: "true" if attr == "aria-disabled" else None
+    disabled_btn.first.is_enabled.return_value = True
+
+    enabled_btn = MagicMock()
+    enabled_btn.count.return_value = 1
+    enabled_btn.first.is_visible.return_value = True
+    enabled_btn.first.get_attribute.return_value = None
+    enabled_btn.first.is_enabled.return_value = True
+
+    page.get_by_role.side_effect = [disabled_btn, enabled_btn]
+
+    clicked = bot.click_twitch_ad_button("2 мин.", timeout_seconds=30.0, poll_interval=5.0)
+
+    assert clicked is True
+    page.bring_to_front.assert_called_once_with()
+    enabled_btn.first.click.assert_called_once_with()
+    assert sleeps == [5.0]
+
+
+def test_click_twitch_ad_button_stops_when_stop_event_set() -> None:
+    bot = TwitchBotBrowser()
+    page = MagicMock()
+    page.url = TWITCH_DASHBOARD_URL
+    bot._twitch_page = page
+
+    stop_event = threading.Event()
+    stop_event.set()
+
+    clicked = bot.click_twitch_ad_button(
+        "1 мин.",
+        timeout_seconds=60.0,
+        poll_interval=5.0,
+        stop_event=stop_event,
+    )
+
+    assert clicked is False
+    page.get_by_role.assert_not_called()

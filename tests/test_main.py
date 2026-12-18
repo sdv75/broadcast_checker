@@ -295,6 +295,7 @@ def test_run_auto_executes_full_sequence_and_computes_stop_time() -> None:
     )
     assert sleeps == [17.5]
     browser_mock.wait_and_start_viewers.assert_called_once_with("login", "pass")
+    browser_mock.focus_twitch_tab.assert_called_once_with()
     tg_mock.assert_called_once()
     assert "Трансляция успешно запущена" in tg_mock.call_args.args[0]
     assert "зрители подключены" in tg_mock.call_args.args[0]
@@ -339,3 +340,26 @@ def test_run_auto_uses_fallback_duration_when_browser_returns_none() -> None:
     assert randint_calls == [FALLBACK_STREAM_DURATION_SECONDS_RANGE]
     assert "8 ч 05 мин" in tg_mock.call_args.args[0]
     loop_mock.assert_called_once_with(client, datetime(2026, 12, 16, 2, 5, 0))
+
+
+@patch("broadcast_checker.monitor.send_telegram")
+def test_monitor_loop_starts_and_stops_ad_scheduler(mock_tg: MagicMock) -> None:
+    client = MagicMock()
+    client.get_stream_status.return_value = make_status(True)
+    stop_dt = datetime(2026, 12, 18, 15, 0, 0)
+
+    ad_scheduler = MagicMock()
+    factory = MagicMock(return_value=ad_scheduler)
+
+    monitor = BroadcastMonitor(
+        config=make_config(),
+        sleep_fn=lambda _: None,
+        now_fn=lambda: stop_dt,
+        ad_scheduler_factory=factory,
+    )
+
+    monitor.monitor_loop(client, stop_dt)
+
+    factory.assert_called_once_with(True)
+    ad_scheduler.start.assert_called_once_with()
+    ad_scheduler.stop.assert_called_once_with()

@@ -3,6 +3,7 @@ import os
 import re
 import shutil
 import subprocess
+import threading
 import time
 from pathlib import Path
 from typing import Callable, Optional
@@ -10,8 +11,9 @@ from urllib.parse import urlparse
 
 import requests
 from dotenv import load_dotenv
-from playwright.sync_api import (
+from patchright.sync_api import (
     Browser,
+    Locator,
     Page,
     Playwright,
     TimeoutError as PlaywrightTimeoutError,
@@ -19,7 +21,10 @@ from playwright.sync_api import (
 )
 
 from broadcast_checker.const import (
+    AD_POLL_INTERVAL,
+    AD_WAIT_CLICKABLE_TIMEOUT,
     BROWSER_POLL_INTERVAL,
+    CHROME_BAT_PATH,
     DEFAULT_CDP_URL,
     DEFAULT_PROFILE_DIR,
     STREAM_MANAGER_URL,
@@ -28,10 +33,15 @@ from broadcast_checker.const import (
 
 logger = logging.getLogger("broadcast_checker.browser")
 _DURATION_UNKNOWN = object()
+_AD_LABEL_READABLE = {
+    "1 мин.": "1 минута",
+    "2 мин.": "2 минуты",
+    "3 мин.": "3 минуты",
+}
 
 
 class TwitchBotBrowser:
-    """Automates Chrome via Playwright CDP to manage Twitchbot viewer launches."""
+    """Automates Chrome via Patchright CDP to manage Twitchbot and Twitch ad actions."""
 
     def __init__(
         self,
@@ -39,14 +49,21 @@ class TwitchBotBrowser:
         user_data_dir: Path = DEFAULT_PROFILE_DIR,
         poll_interval: float = BROWSER_POLL_INTERVAL,
         sleep_fn: Callable[[float], None] = time.sleep,
+        auto_launch_chrome: bool = True,
+        chrome_bat_path: Path = CHROME_BAT_PATH,
+        ensure_bot_tab: bool = True,
     ) -> None:
         self.cdp_url = cdp_url
         self.user_data_dir = user_data_dir
         self.poll_interval = poll_interval
         self.sleep_fn = sleep_fn
+        self.auto_launch_chrome = auto_launch_chrome
+        self.chrome_bat_path = chrome_bat_path
+        self.ensure_bot_tab = ensure_bot_tab
         self._playwright: Optional[Playwright] = None
         self._browser: Optional[Browser] = None
         self._page: Optional[Page] = None
+        self._twitch_page: Optional[Page] = None
 
     @staticmethod
     def find_chrome_executable() -> str:
@@ -80,20 +97,34 @@ class TwitchBotBrowser:
             logger.info("Chrome CDP уже доступен по адресу %s.", self.cdp_url)
             return
 
-        port = urlparse(self.cdp_url).port or 9222
-        chrome_path = self.find_chrome_executable()
-        self.user_data_dir.mkdir(parents=True, exist_ok=True)
-        logger.info("Запуск Chrome (%s) с CDP на порту %d...", chrome_path, port)
+        if not self.auto_launch_chrome:
+            raise RuntimeError(
+                f"Chrome CDP недоступен по адресу {self.cdp_url}. "
+                "Запустите Chrome вручную через start_chrome.bat."
+            )
 
-        subprocess.Popen(
-            [
-                chrome_path,
-                f"--remote-debugging-port={port}",
-                f"--user-data-dir={self.user_data_dir}",
-            ],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
+        port = urlparse(self.cdp_url).port or 9222
+        self.user_data_dir.mkdir(parents=True, exist_ok=True)
+
+        if self.chrome_bat_path.is_file():
+            logger.info("Запуск Chrome через %s (CDP порт %d)...", self.chrome_bat_path.name, port)
+            subprocess.Popen(
+                ["cmd", "/c", str(self.chrome_bat_path)],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
+        else:
+            chrome_path = self.find_chrome_executable()
+            logger.info("Запуск Chrome (%s) с CDP на порту %d...", chrome_path, port)
+            subprocess.Popen(
+                [
+                    chrome_path,
+                    f"--remote-debugging-port={port}",
+                    f"--user-data-dir={self.user_data_dir}",
+                ],
+                stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL,
+            )
 
         deadline = time.monotonic() + timeout_seconds
         while time.monotonic() < deadline:
@@ -107,7 +138,7 @@ class TwitchBotBrowser:
         )
 
     def connect(self) -> Page:
-        """Connect to Chrome via CDP and return an active Playwright Page."""
+        """Connect to Chrome via CDP and ensure only Twitchbot and Twitch Dashboard tabs are open."""
         self.ensure_chrome_cdp()
         if self._playwright is None:
             self._playwright = sync_playwright().start()
@@ -117,21 +148,69 @@ class TwitchBotBrowser:
             if self._browser.contexts
             else self._browser.new_context()
         )
-        self._page = context.pages[0] if context.pages else context.new_page()
-        self.ensure_twitch_dashboard_tab(context)
-        return self._page
+        bot_tab, twitch_tab = self.normalize_tabs(context)
+        self._twitch_page = twitch_tab
+        if self.ensure_bot_tab:
+            self._page = bot_tab
+            self._page.bring_to_front()
+            return self._page
+        self._page = self._twitch_page
+        self._twitch_page.bring_to_front()
+        return self._twitch_page
 
-    def ensure_twitch_dashboard_tab(self, context) -> None:
-        """Ensure TWITCH_DASHBOARD_URL is open in the second browser tab."""
-        try:
-            second_tab = context.pages[1] if len(context.pages) >= 2 else context.new_page()
-            if not second_tab.url.startswith(TWITCH_DASHBOARD_URL):
-                logger.info("Открываю Twitch Dashboard во второй вкладке: %s", TWITCH_DASHBOARD_URL)
-                second_tab.goto(TWITCH_DASHBOARD_URL, wait_until="domcontentloaded")
-            if self._page is not None:
-                self._page.bring_to_front()
-        except Exception as exc:
-            logger.warning("Не удалось открыть вторую вкладку Twitch Dashboard: %s", exc)
+    def normalize_tabs(self, context) -> tuple[Page, Page]:
+        """Keep only Twitchbot and Twitch Dashboard tabs, navigating or creating them if needed."""
+        pages = list(context.pages)
+        bot_tab: Optional[Page] = next(
+            (p for p in pages if p.url.startswith(STREAM_MANAGER_URL)),
+            None,
+        )
+        twitch_tab: Optional[Page] = next(
+            (p for p in pages if p is not bot_tab and p.url.startswith(TWITCH_DASHBOARD_URL)),
+            None,
+        )
+        free_tabs = [p for p in pages if p is not bot_tab and p is not twitch_tab]
+
+        if bot_tab is None:
+            bot_tab = free_tabs.pop(0) if free_tabs else context.new_page()
+            try:
+                logger.info(
+                    "Открываю Twitchbot во вкладке (%s) -> %s",
+                    bot_tab.url,
+                    STREAM_MANAGER_URL,
+                )
+                bot_tab.goto(STREAM_MANAGER_URL, wait_until="domcontentloaded")
+            except Exception as exc:
+                logger.warning("Не удалось открыть вкладку Twitchbot: %s", exc)
+
+        if twitch_tab is None:
+            twitch_tab = free_tabs.pop(0) if free_tabs else context.new_page()
+            try:
+                logger.info(
+                    "Открываю Twitch Dashboard во вкладке (%s) -> %s",
+                    twitch_tab.url,
+                    TWITCH_DASHBOARD_URL,
+                )
+                twitch_tab.goto(TWITCH_DASHBOARD_URL, wait_until="domcontentloaded")
+            except Exception as exc:
+                logger.warning("Не удалось открыть вкладку Twitch Dashboard: %s", exc)
+
+        for extra_tab in free_tabs:
+            try:
+                logger.info("Закрываю лишнюю вкладку: %s", extra_tab.url)
+                extra_tab.close()
+            except Exception as exc:
+                logger.warning("Не удалось закрыть лишнюю вкладку: %s", exc)
+
+        return bot_tab, twitch_tab
+
+    def focus_twitch_tab(self) -> None:
+        """Bring the Twitch Dashboard tab to the front so Chrome does not throttle it."""
+        if self._twitch_page is not None:
+            try:
+                self._twitch_page.bring_to_front()
+            except Exception as exc:
+                logger.warning("Не удалось переключиться на вкладку Twitch Dashboard: %s", exc)
 
     def reconnect(self) -> Page:
         """Recover the Chrome CDP connection and return a fresh Page."""
@@ -140,8 +219,9 @@ class TwitchBotBrowser:
         return self.connect()
 
     def close(self) -> None:
-        """Disconnect Playwright from Chrome without terminating the browser."""
+        """Disconnect Patchright from Chrome without terminating the browser."""
         self._page = None
+        self._twitch_page = None
         self._browser = None
         if self._playwright is not None:
             try:
@@ -162,6 +242,82 @@ class TwitchBotBrowser:
         if self._page is None:
             return self.connect()
         return self._page
+
+    @property
+    def twitch_page(self) -> Page:
+        if self._twitch_page is None:
+            self.connect()
+        return self._twitch_page  # type: ignore[return-value]
+
+    @staticmethod
+    def _find_clickable_ad_button(page: Page, label: str) -> Optional[Locator]:
+        """Return the ad button locator if it is visible and enabled, otherwise None."""
+        buttons = page.get_by_role("button", name=label)
+        if buttons.count() == 0:
+            return None
+        btn = buttons.first
+        if not btn.is_visible():
+            return None
+        if btn.get_attribute("disabled") is not None:
+            return None
+        if (btn.get_attribute("aria-disabled") or "").lower() == "true":
+            return None
+        if not btn.is_enabled():
+            return None
+        return btn
+
+    def click_twitch_ad_button(
+        self,
+        label: str,
+        timeout_seconds: float = AD_WAIT_CLICKABLE_TIMEOUT,
+        poll_interval: float = AD_POLL_INTERVAL,
+        stop_event: Optional[threading.Event] = None,
+    ) -> bool:
+        """Wait until the specified Twitch Quick Actions ad button is clickable and click it."""
+        page = self.twitch_page
+        if not page.url.startswith(TWITCH_DASHBOARD_URL):
+            logger.info("Переход на Twitch Dashboard: %s", TWITCH_DASHBOARD_URL)
+            page.goto(TWITCH_DASHBOARD_URL, wait_until="domcontentloaded")
+        page.bring_to_front()
+
+        readable = _AD_LABEL_READABLE.get(label, label)
+        logger.info(
+            "Жду кликабельности кнопки рекламы (%s, «%s», до %.0f мин)...",
+            readable,
+            label,
+            timeout_seconds / 60.0,
+        )
+
+        deadline = time.monotonic() + timeout_seconds
+        while True:
+            if stop_event is not None and stop_event.is_set():
+                logger.info("Ожидание кликабельности кнопки рекламы прервано: завершение работы.")
+                return False
+
+            btn = self._find_clickable_ad_button(page, label)
+            if btn is not None:
+                logger.info("Кликаю на кнопку рекламы: %s («%s»).", readable, label)
+                btn.click()
+                logger.info("Кнопка рекламы %s («%s») успешно нажата.", readable, label)
+                return True
+
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                logger.warning(
+                    "Кнопка рекламы %s («%s») не стала кликабельной за %.0f мин.",
+                    readable,
+                    label,
+                    timeout_seconds / 60.0,
+                )
+                return False
+
+            wait_time = min(poll_interval, remaining)
+            if stop_event is not None:
+                if stop_event.wait(wait_time):
+                    logger.info("Ожидание кликабельности кнопки рекламы прервано: завершение работы.")
+                    return False
+            else:
+                self.sleep_fn(wait_time)
 
     def login_if_needed(self, page: Page, login: str | None, password: str | None) -> bool:
         """Open STREAM_MANAGER_URL and sign in if redirected to the login form."""
